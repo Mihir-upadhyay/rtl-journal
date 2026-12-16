@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Reads log.csv and renders stats/progress.svg (animated card) and PROBLEMS.md."""
+"""Reads log.csv and renders the practice card (light + dark) and PROBLEMS.md."""
 import csv, os, datetime as dt
 from collections import defaultdict
 from xml.dom import minidom
+from font_data import FONT
 
 try:
     from zoneinfo import ZoneInfo
@@ -12,17 +13,21 @@ except Exception:
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(ROOT, 'log.csv')
-GOALS = {'hdlbits': 100, 'logicode': 50}    # edit freely: only drives the progress bars
+GOALS = {'hdlbits': 100, 'logicode': 50}    # edit freely: only drives the progress squares
 NAMES = {'hdlbits': 'HDLBits', 'logicode': 'Logicode'}
-COLORS = {'hdlbits': '#37e6ff', 'logicode': '#e8a23a'}
 WEEKS = 30
+PERIOD = 12
 
-F = "'JetBrains Mono','Fira Code',Consolas,'Courier New',monospace"
-CY, CU, GR, DIM, TX, BG, PN = '#37e6ff', '#e8a23a', '#5dffa8', '#7d93a8', '#dff6ff', '#050b14', '#0a1626'
+THEMES = {
+    'light': dict(card='#FBF3EC', border='#EAD3CC', text='#1E0B0C', sub='#7A5E5A', sq=['#F1E2DD', '#F7C6BF', '#F08A80', '#E1141A', '#9A0B10']),
+    'dark': dict(card='#140A0B', border='#2E1A1C', text='#FBF3EC', sub='#A98F8B', sq=['#24100F', '#5A0D12', '#9A1218', '#E1141A', '#FF5A5E']),
+}
+FROM = {'pop': 'opacity:0;transform:scale(0)', 'rise': 'opacity:0;transform:translateY(10px)'}
+TO = {'pop': 'opacity:1;transform:scale(1)', 'rise': 'opacity:1;transform:translateY(0)'}
 
 
 def esc(s):
-    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    return str(s).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
 
 
 def load():
@@ -39,22 +44,83 @@ def load():
     return rows
 
 
-def streaks(days, today):
-    run = longest = 0
-    prev = None
+def streak_info(days, today):
+    """Returns ((len, start, end) current, (len, start, end) longest)."""
+    best = (0, None, None)
+    run, start, prev = 0, None, None
     for d in sorted(days):
-        run = run + 1 if prev and (d - prev).days == 1 else 1
-        longest = max(longest, run)
+        if prev and (d - prev).days == 1:
+            run += 1
+        else:
+            run, start = 1, d
+        if run > best[0]:
+            best = (run, start, d)
         prev = d
-    cur = 0
-    d = today if today in days else today - dt.timedelta(days=1)   # streak stays alive until the day ends
+    end = today if today in days else today - dt.timedelta(days=1)   # a streak stays alive until the day ends
+    d, n = end, 0
     while d in days:
-        cur += 1
+        n += 1
         d -= dt.timedelta(days=1)
-    return cur, longest
+    cur = (n, d + dt.timedelta(days=1), end) if n else (0, None, None)
+    return cur, best
 
 
-def render(rows, today):
+def streaks(days, today):
+    cur, best = streak_info(days, today)
+    return cur[0], best[0]
+
+
+def fmt(d):
+    return f'{d.strftime("%b")} {d.day}'
+
+
+def span(a, b):
+    return f'{fmt(a)} - {fmt(b)}, {b.year}' if a.year == b.year else f'{fmt(a)}, {a.year} - {fmt(b)}, {b.year}'
+
+
+class Card:
+    def __init__(self, w, h, theme, label):
+        self.w, self.h, self.t, self.label = w, h, THEMES[theme], label
+        self.body, self.kf = [], {}
+
+    def anim(self, kind, d=0.0, dur=0.6):
+        d = min(max(d, 0), PERIOD * 0.6)
+        q = round(d * 20)
+        key = f'k{kind}{q}_{round(dur * 10)}'
+        self.kf.setdefault(key, (kind, q / 20, dur))
+        return f'an {key}'
+
+    def rect(self, x, y, w, h, cls='', rx=0, anim='', extra=''):
+        r = f' rx="{rx}"' if rx else ''
+        self.body.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}"{r} class="{(cls + " " + anim).strip()}"{extra}/>')
+
+    def text(self, x, y, s, size=14, weight=400, cls='t', anchor='start', anim=''):
+        self.body.append(f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}" class="{(cls + " " + anim).strip()}">{esc(s)}</text>')
+
+    def svg(self):
+        t = self.t
+        faces = ''.join(f"@font-face{{font-family:'JBM';font-weight:{w};src:url(data:font/woff2;base64,{b64}) format('woff2')}}" for w, b64 in FONT.items())
+        base = (f"text{{font-family:'JBM',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}}"
+                f".bg{{fill:{t['card']};stroke:{t['border']};stroke-width:2}}.t{{fill:{t['text']}}}.s{{fill:{t['sub']}}}.a{{fill:{t['sq'][3]}}}"
+                + ''.join(f'.q{i}{{fill:{v}}}' for i, v in enumerate(t['sq']))
+                + '.an{transform-box:fill-box;transform-origin:50% 50%}')
+        kfs = ''
+        for key, (kind, d, dur) in self.kf.items():
+            s = d / PERIOD * 100
+            e = min(s + dur / PERIOD * 100, 86)
+            mid = f'{s + (e - s) * 0.6:.2f}%{{opacity:1;transform:scale(1.25)}}' if kind == 'pop' else ''
+            kfs += (f'@keyframes {key}{{0%,{s:.2f}%{{{FROM[kind]}}}{mid}{e:.2f}%,88%{{{TO[kind]}}}94%,100%{{{FROM[kind]}}}}}'
+                    f'.{key}{{animation-name:{key}}}')
+        motion = (f'@media (prefers-reduced-motion:no-preference){{.an{{animation-duration:{PERIOD}s;'
+                  f'animation-iteration-count:infinite;animation-timing-function:ease-out}}{kfs}}}')
+        out = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{self.h}" viewBox="0 0 {self.w} {self.h}" role="img" aria-label="{esc(self.label)}">'
+               f'<title>{esc(self.label)}</title><style>{faces}{base}{motion}</style>'
+               f'<rect class="bg" x="1" y="1" width="{self.w - 2}" height="{self.h - 2}" rx="4"/>' + ''.join(self.body) + '</svg>')
+        minidom.parseString(out)
+        return out
+
+
+def build(rows, today, theme):
     per_day = defaultdict(int)
     for r in rows:
         per_day[r['d']] += 1
@@ -62,71 +128,66 @@ def render(rows, today):
     by_plat = defaultdict(int)
     for p, _ in uniq:
         by_plat[p] += 1
-    cur, best = streaks(set(per_day), today)
-    W, H = 1000, 286
-    glow = 'filter="url(#glow)"'
-    b = []
+    cur, best = streak_info(set(per_day), today)
+    W, H = 1280, 284
+    c = Card(W, H, theme, f'RTL practice log: {len(uniq)} problems solved, current streak {cur[0]} days, best streak {best[0]} days.')
 
-    def t(x, y, s, size=12, fill=TX, w='normal', anchor='start', extra=''):
-        b.append(f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{w}" fill="{fill}" text-anchor="{anchor}" {extra}>{s}</text>')
+    c.text(32, 44, 'rtl practice', 22, 700)
+    c.text(32, 66, 'HDLBits + Logicode, one problem at a time', 12, cls='s')
 
-    t(36, 44, 'RTL PRACTICE LOG', 20, TX, 'bold', extra=glow)
-    t(36, 64, 'HDLBits + Logicode, one problem at a time', 12, DIM)
-    t(930, 44, f'last {WEEKS} weeks', 11, DIM, anchor='end')
-    for x, val, lab, col in ((36, len(uniq), 'solved', CY), (156, cur, 'day streak', CU), (276, best, 'best streak', GR)):
-        t(x, 134, str(val), 44, col, 'bold', extra=glow)
-        t(x, 156, lab, 11, DIM)
+    split = ', '.join(f'{by_plat.get(p, 0)} {NAMES[p]}' for p in GOALS)
+    blocks = [('solved', str(len(uniq)), split),
+              ('current streak', str(cur[0]), span(cur[1], cur[2]) if cur[0] else 'no active streak'),
+              ('best streak', str(best[0]), span(best[1], best[2]) if best[0] else '')]
+    for i, (lab, num, sub) in enumerate(blocks):
+        y, d = 96 + i * 52, 0.3 + i * 0.25
+        c.text(32, y, lab, 12, cls='s', anim=c.anim('rise', d))
+        c.text(32, y + 26, num, 26, 700, 'a', anim=c.anim('rise', d + 0.1))
+        c.text(32 + len(num) * 15.6 + 14, y + 26, sub, 11, cls='s', anim=c.anim('rise', d + 0.15))
 
+    c.text(420, 100, 'by platform', 12, cls='s')
     for i, p in enumerate(GOALS):
-        y = 196 + i * 30
+        y = 132 + i * 56
         n = by_plat.get(p, 0)
-        w = 220 * min(1, n / GOALS[p])
-        t(36, y, NAMES[p], 12, TX)
-        b.append(f'<rect x="124" y="{y-9}" width="220" height="9" rx="4.5" fill="#0e2236"/>')
-        b.append(f'<rect x="124" y="{y-9}" width="{w:.1f}" height="9" rx="4.5" fill="{COLORS[p]}" {glow}>'
-                 f'<animate attributeName="width" from="0" to="{w:.1f}" dur="1.2s" fill="freeze"/></rect>')
-        t(400, y, f'{n}/{GOALS[p]}', 11, DIM, anchor='end')
+        filled = 0 if n == 0 else max(1, round(16 * min(1, n / GOALS[p])))
+        c.text(420, y, NAMES[p], 14, anim=c.anim('rise', 0.5 + i * 0.3))
+        c.text(756, y, f'{n}/{GOALS[p]}', 12, cls='s', anchor='end', anim=c.anim('rise', 0.5 + i * 0.3))
+        for k in range(16):
+            cls = ('q3' if i == 0 else 'q4') if k < filled else 'q0'
+            c.rect(420 + k * 21, y + 10, 17, 17, cls, 2, c.anim('pop', 0.7 + i * 0.3 + k * 0.05, 0.4))
 
-    x0, y0 = 450, 96
+    x0, y0, pitch = W - 32 - WEEKS * 15, 96, 15
     start = today - dt.timedelta(days=today.weekday()) - dt.timedelta(weeks=WEEKS - 1)
-    last_month = None
+    last_month, last_label = None, -9
     for col in range(WEEKS):
         mon = start + dt.timedelta(weeks=col)
         if mon.month != last_month:
-            t(x0 + col * 16, y0 - 8, mon.strftime('%b'), 9, DIM)
+            if col - last_label >= 3:   # skip a label that would sit on top of the previous one
+                c.text(x0 + col * pitch, y0 - 10, mon.strftime('%b'), 10, cls='s')
+                last_label = col
             last_month = mon.month
         for row in range(7):
             d = mon + dt.timedelta(days=row)
             if d > today:
                 continue
-            n = per_day.get(d, 0)
-            fill = '#0e2236' if n == 0 else '#14506b' if n == 1 else '#1b8aa8' if n == 2 else CY
-            stroke = f' stroke="{CU}" stroke-width="1.5"' if d == today else ''
-            a = (col * 7 + row) * 0.006 / 1.6
-            b.append(f'<rect x="{x0+col*16}" y="{y0+row*16}" width="13" height="13" rx="3" fill="{fill}"{stroke}>'
-                     f'<animate attributeName="opacity" values="0;0;1;1" keyTimes="0;{a:.3f};{a+0.09:.3f};1" dur="1.6s" fill="freeze"/></rect>')
+            ex = f' stroke="{c.t["text"]}" stroke-width="1.5"' if d == today else ''
+            c.rect(x0 + col * pitch, y0 + row * pitch, 12, 12, f'q{min(4, per_day.get(d, 0))}', 2, c.anim('pop', col * 0.03, 0.4), ex)
     for row, lab in ((0, 'Mon'), (2, 'Wed'), (4, 'Fri')):
-        t(x0 - 8, y0 + row * 16 + 10, lab, 9, DIM, anchor='end')
-    t(770, 234, 'less', 9, DIM)
-    for i, c in enumerate(('#0e2236', '#14506b', '#1b8aa8', CY)):
-        b.append(f'<rect x="{796+i*16}" y="225" width="11" height="11" rx="2.5" fill="{c}"/>')
-    t(866, 234, 'more', 9, DIM)
+        c.text(x0 - 8, y0 + row * pitch + 10, lab, 10, cls='s', anchor='end')
+    ly = y0 + 7 * pitch + 20
+    c.text(x0, ly + 10, 'less', 10, cls='s')
+    for q in range(5):
+        c.rect(x0 + 34 + q * 15, ly, 12, 12, f'q{q}', 2)
+    c.text(x0 + 34 + 5 * 15 + 4, ly + 10, 'more', 10, cls='s')
 
-    b.append(f'<circle cx="40" cy="266" r="3.5" fill="{GR}" {glow}><animate attributeName="opacity" values="1;.2;1" dur="1.4s" repeatCount="indefinite"/></circle>')
+    c.rect(32, 250, 12, 12, 'q4', 2, c.anim('pop', 1.4, 0.4))
     if rows:
         last = max(rows, key=lambda r: r['d'])
-        b.append(f'<text x="52" y="270" font-size="11" fill="{DIM}"><tspan fill="{GR}">latest</tspan>  {esc(last["problem"])} '
-                 f'({NAMES.get(last["platform"], esc(last["platform"]))}) on {last["d"].isoformat()}</text>')
+        c.text(54, 261, 'latest', 13, 700, 'a', anim=c.anim('rise', 1.5))
+        c.text(116, 261, f'{last["problem"][:70]} ({NAMES.get(last["platform"], last["platform"])}) on {last["d"].isoformat()}', 13, anim=c.anim('rise', 1.6))
     else:
-        t(52, 270, 'no entries yet: run add.py to log your first problem', 11, DIM)
-
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="{F}">'
-            '<defs><filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.5" result="b"/>'
-            '<feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
-            '<pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#0e2236" stroke-width="1"/></pattern></defs>'
-            f'<rect width="{W}" height="{H}" rx="14" fill="{BG}"/><rect width="{W}" height="{H}" rx="14" fill="url(#grid)"/>'
-            + ''.join(b) +
-            f'<rect x=".75" y=".75" width="{W-1.5}" height="{H-1.5}" rx="14" fill="none" stroke="#12324a" stroke-width="1.5"/></svg>')
+        c.text(54, 261, 'no entries yet: run add.py to log your first problem', 13, cls='s')
+    return c.svg()
 
 
 def problems_md(rows, today):
@@ -151,10 +212,10 @@ def main():
     rows = load()
     today = dt.datetime.now(TZ).date()
     os.makedirs(os.path.join(ROOT, 'stats'), exist_ok=True)
-    svg = render(rows, today)
-    minidom.parseString(svg)
-    with open(os.path.join(ROOT, 'stats', 'progress.svg'), 'w', encoding='utf-8') as f:
-        f.write(svg)
+    light, dark = build(rows, today, 'light'), build(rows, today, 'dark')
+    for name, svg in (('progress-light.svg', light), ('progress-dark.svg', dark), ('progress.svg', dark)):   # progress.svg kept for old links
+        with open(os.path.join(ROOT, 'stats', name), 'w', encoding='utf-8') as f:
+            f.write(svg)
     with open(os.path.join(ROOT, 'PROBLEMS.md'), 'w', encoding='utf-8') as f:
         f.write(problems_md(rows, today))
     print(f'stats refreshed: {len({(r["platform"], r["problem"].strip().lower()) for r in rows})} unique problems logged')
