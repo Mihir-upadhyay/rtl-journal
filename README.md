@@ -2,7 +2,7 @@
 
 Daily RTL practice from **HDLBits** and **Logicode**, logged automatically.
 
-[![RTL practice log](stats/progress.svg)](PROBLEMS.md)
+<a href="PROBLEMS.md"><picture><source media="(prefers-color-scheme: dark)" srcset="stats/progress-dark.svg"><img alt="RTL practice log" src="stats/progress-light.svg" width="100%"></picture></a>
 
 Full list: [PROBLEMS.md](PROBLEMS.md)
 
